@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Painel de Indicadores Econômicos — Cultura Econômica</title>
-<meta name="description" content="Selic, IPCA, dólar e desemprego atualizados diariamente com dados do Banco Central e do IBGE.">
+<meta name="description" content="Selic, IPCA, PIB, dólar e desemprego atualizados a cada 30 minutos com dados do Banco Central e do IBGE.">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
 <style>
@@ -100,20 +100,60 @@
 
 <footer>
   Dados do Sistema Gerenciador de Séries Temporais (SGS) do Banco Central do Brasil, que inclui séries do IBGE.
-  Atualização automática diária. <a href="data/indicadores.json">Baixar os dados (JSON)</a>.
+  Atualização automática a cada 30 minutos. <a href="data/indicadores.json">Baixar os dados (JSON)</a>.
 </footer>
 
 <script>
 (function () {
   const COR = "#0f5c4d";
+  const INTERVALO_MS = 30 * 60 * 1000; // 30 minutos
+  let periodoAtual = 5;
+
   const fmt = (v, casas) => v.toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas });
-  const fmtData = (iso, mensal) => {
+  
+  const fmtData = (iso, s) => {
     const [a, m, d] = iso.split("-").map(Number);
+    if (s.frequencia === "trimestral" || s.id === "pib") {
+      const tri = Math.ceil(m / 3);
+      return `${tri}º tri/${a}`;
+    }
     const dt = new Date(a, m - 1, d);
-    return mensal
+    return s.frequencia !== "diária"
       ? dt.toLocaleDateString("pt-BR", { month: "long", year: "numeric" })
       : dt.toLocaleDateString("pt-BR");
   };
+
+  // Busca a série do PIB (SGS 7326 - variação acumulada em 4 trimestres) diretamente do BCB caso não esteja no JSON
+  async function buscarPibFallback() {
+    try {
+      const hoje = new Date();
+      const dezAnosAtras = new Date(hoje.getFullYear() - 11, 0, 1);
+      const fmtBcb = (dt) => dt.toLocaleDateString("pt-BR");
+      const url = `https://api.bcb.gov.br/dados/serie/bcdata.sgs.7326/dados?formato=json&dataInicial=${fmtBcb(dezAnosAtras)}&dataFinal=${fmtBcb(hoje)}`;
+      const resp = await fetch(url);
+      if (!resp.ok) return null;
+      const lista = await resp.json();
+      const pontos = lista
+        .map((item) => {
+          const [d, m, a] = item.data.split("/");
+          return [`${a}-${m}-${d}`, parseFloat(item.valor)];
+        })
+        .filter(([, v]) => !isNaN(v));
+
+      if (!pontos.length) return null;
+      return {
+        id: "pib",
+        nome: "PIB (acum. 4 trimestres)",
+        unidade: "%",
+        frequencia: "trimestral",
+        casas: 1,
+        fonte: "IBGE / BCB-SGS (7326)",
+        pontos
+      };
+    } catch {
+      return null;
+    }
+  }
 
   // Valor de cerca de 12 meses antes da última observação, para comparação nos cartões
   function valorHaUmAno(pontos) {
@@ -127,7 +167,6 @@
   function cartao(s) {
     const p = s.pontos;
     const ult = p[p.length - 1];
-    const mensal = s.frequencia !== "diária";
     const prefixo = s.unidade === "R$" ? "R$ " : "";
     const sufixo = s.unidade === "R$" ? "" : `<small>${s.unidade}</small>`;
     const ref = valorHaUmAno(p);
@@ -144,7 +183,7 @@
     return `<article class="cartao">
       <div class="nome">${s.nome}</div>
       <div class="valor">${prefixo}${fmt(ult[1], s.casas)}${sufixo}</div>
-      <div class="meta">${fmtData(ult[0], mensal)} · ${s.frequencia}</div>
+      <div class="meta">${fmtData(ult[0], s)} · ${s.frequencia}</div>
       ${variacao}
     </article>`;
   }
@@ -153,14 +192,16 @@
 
   function desenhar(series) {
     const area = document.getElementById("graficos");
+    graficos.forEach((g) => g.chart.destroy());
     area.innerHTML = "";
     graficos.length = 0;
+
     for (const s of series) {
       const painel = document.createElement("article");
       painel.className = "painel";
       painel.innerHTML = `<h2>${s.nome}</h2><p class="fonte">${s.unidade} · Fonte: ${s.fonte}</p><div class="area"><canvas></canvas></div>`;
       area.appendChild(painel);
-      const barras = s.id === "ipcamensal";
+      const barras = s.id === "ipcamensal" || s.id === "pib";
       const ctx = painel.querySelector("canvas");
       const chart = new Chart(ctx, {
         type: barras ? "bar" : "line",
@@ -183,7 +224,7 @@
             legend: { display: false },
             tooltip: {
               callbacks: {
-                title: (items) => fmtData(items[0].raw.x, s.frequencia !== "diária"),
+                title: (items) => fmtData(items[0].raw.x, s),
                 label: (item) => (s.unidade === "R$" ? "R$ " : "") + fmt(item.raw.y, s.casas) + (s.unidade === "R$" ? "" : " " + s.unidade),
               },
             },
@@ -199,11 +240,12 @@
   }
 
   function aplicarPeriodo(anos) {
+    periodoAtual = anos;
     const limite = new Date(); limite.setFullYear(limite.getFullYear() - anos);
     const min = limite.toISOString().slice(0, 10);
     for (const { chart, serie } of graficos) {
       chart.data.datasets[0].data = serie.pontos.filter(([x]) => x >= min).map(([x, y]) => ({ x, y }));
-      if (serie.id === "ipcamensal") {
+      if (serie.id === "ipcamensal" || serie.id === "pib") {
         chart.data.datasets[0].backgroundColor = chart.data.datasets[0].data.map((p) => p.y < 0 ? "#1d6b3a" : COR);
       }
       chart.update();
@@ -216,26 +258,43 @@
     aplicarPeriodo(Number(b.dataset.anos));
   });
 
-  fetch("data/indicadores.json?v=" + Date.now())
-    .then((r) => { if (!r.ok) throw new Error("sem dados"); return r.json(); })
-    .then((dados) => {
+  async function carregarDados() {
+    try {
+      const r = await fetch("data/indicadores.json?v=" + Date.now(), { cache: "no-store" });
+      if (!r.ok) throw new Error("sem dados");
+      const dados = await r.json();
       const series = dados.series.filter((s) => s.pontos && s.pontos.length);
+
+      // Garante a exibição do PIB mesmo que o JSON estático ainda não tenha sido atualizado com a série
+      const temPib = series.some((s) => s.id === "pib" || s.nome.toLowerCase().includes("pib"));
+      if (!temPib) {
+        const seriePib = await buscarPibFallback();
+        if (seriePib) series.push(seriePib);
+      }
+
       const quando = new Date(dados.atualizado_em);
       document.getElementById("atualizado").textContent =
         "Atualizado em " + quando.toLocaleString("pt-BR", { dateStyle: "long", timeStyle: "short", timeZone: "America/Sao_Paulo" }) +
         " · dados do Banco Central do Brasil e do IBGE";
+
+      const aviso = document.getElementById("aviso");
       if (dados.falhas && dados.falhas.length) {
-        const aviso = document.getElementById("aviso");
         aviso.textContent = "Na última atualização não foi possível buscar: " + dados.falhas.join(", ") + ". Os valores exibidos são os mais recentes disponíveis.";
         aviso.style.display = "block";
+      } else {
+        aviso.style.display = "none";
       }
+
       document.getElementById("cartoes").innerHTML = series.filter((s) => s.id !== "ipcamensal").map(cartao).join("");
       desenhar(series);
-      aplicarPeriodo(5);
-    })
-    .catch(() => {
+      aplicarPeriodo(periodoAtual);
+    } catch {
       document.getElementById("atualizado").textContent = "Os dados ainda estão sendo preparados. A primeira atualização leva alguns minutos; recarregue a página em seguida.";
-    });
+    }
+  }
+
+  carregarDados();
+  setInterval(carregarDados, INTERVALO_MS);
 })();
 </script>
 </body>
