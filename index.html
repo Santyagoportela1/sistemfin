@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel de Indicadores Econômicos — Cultura Econômica</title>
+<meta name="description" content="Selic, IPCA, dólar e desemprego atualizados diariamente com dados do Banco Central e do IBGE.">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f4ef;
+    --papel: #ffffff;
+    --tinta: #1d1d1b;
+    --suave: #6b6a65;
+    --linha: #e2dfd6;
+    --destaque: #0f5c4d;
+    --alta: #b3361d;
+    --baixa: #1d6b3a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--tinta);
+    font-family: Georgia, "Times New Roman", serif;
+  }
+  header {
+    max-width: 1180px; margin: 0 auto; padding: 36px 24px 12px;
+    border-bottom: 3px solid var(--tinta);
+  }
+  .rotulo {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--destaque);
+    font-weight: 700;
+  }
+  h1 { font-size: clamp(28px, 4vw, 44px); margin: 6px 0 8px; line-height: 1.1; }
+  .sub { font-family: system-ui, sans-serif; color: var(--suave); font-size: 14px; margin: 0 0 8px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px; }
+  .cartoes {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px;
+    margin-bottom: 28px;
+  }
+  .cartao {
+    background: var(--papel); border: 1px solid var(--linha); border-top: 4px solid var(--destaque);
+    padding: 16px 18px;
+  }
+  .cartao .nome { font-family: system-ui, sans-serif; font-size: 13px; color: var(--suave); }
+  .cartao .valor { font-size: 34px; font-weight: 700; margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+  .cartao .valor small { font-size: 16px; font-weight: 400; color: var(--suave); margin-left: 3px; }
+  .cartao .meta { font-family: system-ui, sans-serif; font-size: 12px; color: var(--suave); }
+  .var { font-family: system-ui, sans-serif; font-size: 13px; font-weight: 600; margin-top: 6px; }
+  .var.alta { color: var(--alta); } .var.baixa { color: var(--baixa); } .var.igual { color: var(--suave); }
+  .controles {
+    font-family: system-ui, sans-serif; display: flex; gap: 6px; align-items: center;
+    margin: 0 0 16px; flex-wrap: wrap;
+  }
+  .controles span { font-size: 13px; color: var(--suave); margin-right: 4px; }
+  .controles button {
+    font: inherit; font-size: 13px; padding: 6px 14px; border: 1px solid var(--tinta);
+    background: transparent; color: var(--tinta); cursor: pointer;
+  }
+  .controles button.ativo { background: var(--tinta); color: var(--papel); }
+  .graficos { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 18px; }
+  @media (max-width: 560px) { .graficos { grid-template-columns: 1fr; } }
+  .painel { background: var(--papel); border: 1px solid var(--linha); padding: 18px 18px 12px; }
+  .painel h2 { font-size: 20px; margin: 0 0 2px; }
+  .painel .fonte { font-family: system-ui, sans-serif; font-size: 12px; color: var(--suave); margin: 0 0 10px; }
+  .painel .area { position: relative; height: 260px; }
+  .aviso {
+    font-family: system-ui, sans-serif; background: #fff6dc; border: 1px solid #e8d28a;
+    padding: 12px 16px; margin-bottom: 18px; font-size: 14px; display: none;
+  }
+  footer {
+    max-width: 1180px; margin: 0 auto; padding: 18px 24px 40px; font-family: system-ui, sans-serif;
+    font-size: 12px; color: var(--suave); border-top: 1px solid var(--linha);
+  }
+  footer a { color: var(--destaque); }
+</style>
+</head>
+<body>
+<header>
+  <div class="rotulo">Cultura Econômica</div>
+  <h1>Painel de Indicadores</h1>
+  <p class="sub" id="atualizado">Carregando dados…</p>
+</header>
+
+<main>
+  <div class="aviso" id="aviso"></div>
+  <section class="cartoes" id="cartoes"></section>
+
+  <div class="controles" id="controles">
+    <span>Período dos gráficos:</span>
+    <button data-anos="1">1 ano</button>
+    <button data-anos="3">3 anos</button>
+    <button data-anos="5" class="ativo">5 anos</button>
+    <button data-anos="10">10 anos</button>
+  </div>
+
+  <section class="graficos" id="graficos"></section>
+</main>
+
+<footer>
+  Dados do Sistema Gerenciador de Séries Temporais (SGS) do Banco Central do Brasil, que inclui séries do IBGE.
+  Atualização automática diária. <a href="data/indicadores.json">Baixar os dados (JSON)</a>.
+</footer>
+
+<script>
+(function () {
+  const COR = "#0f5c4d";
+  const fmt = (v, casas) => v.toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas });
+  const fmtData = (iso, mensal) => {
+    const [a, m, d] = iso.split("-").map(Number);
+    const dt = new Date(a, m - 1, d);
+    return mensal
+      ? dt.toLocaleDateString("pt-BR", { month: "long", year: "numeric" })
+      : dt.toLocaleDateString("pt-BR");
+  };
+
+  // Valor de cerca de 12 meses antes da última observação, para comparação nos cartões
+  function valorHaUmAno(pontos) {
+    const ultimo = new Date(pontos[pontos.length - 1][0]);
+    const alvo = new Date(ultimo); alvo.setFullYear(alvo.getFullYear() - 1);
+    let melhor = null;
+    for (const p of pontos) { if (new Date(p[0]) <= alvo) melhor = p; else break; }
+    return melhor;
+  }
+
+  function cartao(s) {
+    const p = s.pontos;
+    const ult = p[p.length - 1];
+    const mensal = s.frequencia !== "diária";
+    const prefixo = s.unidade === "R$" ? "R$ " : "";
+    const sufixo = s.unidade === "R$" ? "" : `<small>${s.unidade}</small>`;
+    const ref = valorHaUmAno(p);
+    let variacao = "";
+    if (ref) {
+      const dif = ult[1] - ref[1];
+      const classe = Math.abs(dif) < 1e-9 ? "igual" : dif > 0 ? "alta" : "baixa";
+      const seta = classe === "igual" ? "=" : dif > 0 ? "▲" : "▼";
+      const texto = s.unidade === "R$"
+        ? `${seta} ${fmt(Math.abs(dif / ref[1] * 100), 1)}% em 12 meses`
+        : `${seta} ${fmt(Math.abs(dif), s.casas)} p.p. em 12 meses`;
+      variacao = `<div class="var ${classe}">${texto}</div>`;
+    }
+    return `<article class="cartao">
+      <div class="nome">${s.nome}</div>
+      <div class="valor">${prefixo}${fmt(ult[1], s.casas)}${sufixo}</div>
+      <div class="meta">${fmtData(ult[0], mensal)} · ${s.frequencia}</div>
+      ${variacao}
+    </article>`;
+  }
+
+  const graficos = [];
+
+  function desenhar(series) {
+    const area = document.getElementById("graficos");
+    area.innerHTML = "";
+    graficos.length = 0;
+    for (const s of series) {
+      const painel = document.createElement("article");
+      painel.className = "painel";
+      painel.innerHTML = `<h2>${s.nome}</h2><p class="fonte">${s.unidade} · Fonte: ${s.fonte}</p><div class="area"><canvas></canvas></div>`;
+      area.appendChild(painel);
+      const barras = s.id === "ipcamensal";
+      const ctx = painel.querySelector("canvas");
+      const chart = new Chart(ctx, {
+        type: barras ? "bar" : "line",
+        data: {
+          datasets: [{
+            data: s.pontos.map(([x, y]) => ({ x, y })),
+            borderColor: COR,
+            backgroundColor: barras ? s.pontos.map(([, y]) => y < 0 ? "#1d6b3a" : COR) : "rgba(15,92,77,.08)",
+            borderWidth: barras ? 0 : 2,
+            pointRadius: 0,
+            fill: !barras,
+            stepped: s.id === "selic" ? "before" : false,
+            tension: 0,
+          }],
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false, animation: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                title: (items) => fmtData(items[0].raw.x, s.frequencia !== "diária"),
+                label: (item) => (s.unidade === "R$" ? "R$ " : "") + fmt(item.raw.y, s.casas) + (s.unidade === "R$" ? "" : " " + s.unidade),
+              },
+            },
+          },
+          scales: {
+            x: { type: "time", time: { tooltipFormat: "dd/MM/yyyy" }, grid: { display: false }, ticks: { maxTicksLimit: 7 } },
+            y: { grid: { color: "#eeebe3" }, ticks: { callback: (v) => fmt(v, s.unidade === "R$" ? 2 : 1) } },
+          },
+        },
+      });
+      graficos.push({ chart, serie: s });
+    }
+  }
+
+  function aplicarPeriodo(anos) {
+    const limite = new Date(); limite.setFullYear(limite.getFullYear() - anos);
+    const min = limite.toISOString().slice(0, 10);
+    for (const { chart, serie } of graficos) {
+      chart.data.datasets[0].data = serie.pontos.filter(([x]) => x >= min).map(([x, y]) => ({ x, y }));
+      if (serie.id === "ipcamensal") {
+        chart.data.datasets[0].backgroundColor = chart.data.datasets[0].data.map((p) => p.y < 0 ? "#1d6b3a" : COR);
+      }
+      chart.update();
+    }
+  }
+
+  document.getElementById("controles").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    document.querySelectorAll("#controles button").forEach((x) => x.classList.toggle("ativo", x === b));
+    aplicarPeriodo(Number(b.dataset.anos));
+  });
+
+  fetch("data/indicadores.json?v=" + Date.now())
+    .then((r) => { if (!r.ok) throw new Error("sem dados"); return r.json(); })
+    .then((dados) => {
+      const series = dados.series.filter((s) => s.pontos && s.pontos.length);
+      const quando = new Date(dados.atualizado_em);
+      document.getElementById("atualizado").textContent =
+        "Atualizado em " + quando.toLocaleString("pt-BR", { dateStyle: "long", timeStyle: "short", timeZone: "America/Sao_Paulo" }) +
+        " · dados do Banco Central do Brasil e do IBGE";
+      if (dados.falhas && dados.falhas.length) {
+        const aviso = document.getElementById("aviso");
+        aviso.textContent = "Na última atualização não foi possível buscar: " + dados.falhas.join(", ") + ". Os valores exibidos são os mais recentes disponíveis.";
+        aviso.style.display = "block";
+      }
+      document.getElementById("cartoes").innerHTML = series.filter((s) => s.id !== "ipcamensal").map(cartao).join("");
+      desenhar(series);
+      aplicarPeriodo(5);
+    })
+    .catch(() => {
+      document.getElementById("atualizado").textContent = "Os dados ainda estão sendo preparados. A primeira atualização leva alguns minutos; recarregue a página em seguida.";
+    });
+})();
+</script>
+</body>
+</html>
